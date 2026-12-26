@@ -54,7 +54,8 @@ class AppState extends ChangeNotifier {
   void _onMidiChanged() {
     final d = midi.connected;
     if (d != null) {
-      midi.profile = midiProfile(d.name);
+      final profile = midiProfile(d.name);
+      if (!identical(midi.profile, profile)) midi.profile = profile;
       if (settings.lastMidiDevice != d.name) {
         settings.lastMidiDevice = d.name;
         unawaited(settingsRepo.save(settings));

@@ -46,6 +46,8 @@ class MidiByteParser {
 class MidiService extends ChangeNotifier {
   final MidiCommand _midi = MidiCommand();
   final MidiByteParser _parser = MidiByteParser();
+  final Duration _bluetoothScanWindow;
+  final MidiBleTransport Function() _bleTransportFactory;
   StreamSubscription? _rx;
   StreamSubscription? _setup;
   bool _bleConfigured = false;
@@ -75,7 +77,11 @@ class MidiService extends ChangeNotifier {
   Stream<InputNoteEvent> get notes => _notes.stream;
   Stream<InputPedalEvent> get pedal => _pedal.stream;
 
-  MidiService() {
+  MidiService({
+    Duration bluetoothScanWindow = const Duration(seconds: 8),
+    MidiBleTransport Function()? bleTransportFactory,
+  }) : _bluetoothScanWindow = bluetoothScanWindow,
+       _bleTransportFactory = bleTransportFactory ?? UniversalBleMidiTransport.new {
     _parser.onNote = _onNote;
     _parser.onSustain = (down) {
       sustainDown = down;
@@ -86,10 +92,17 @@ class MidiService extends ChangeNotifier {
 
   String get profileKey => 'midi:${connected?.name ?? 'unknown'}';
 
+  void _attachStreams({bool force = false}) {
+    if (!force && _rx != null && _setup != null) return;
+    _rx?.cancel();
+    _setup?.cancel();
+    _setup = _midi.onMidiSetupChanged?.listen((_) => _onSetupChanged(), onError: (Object e) => error = '$e');
+    _rx = _midi.onMidiPacketReceived?.listen((p) => _parser.add(p.data), onError: (Object e) => error = '$e');
+  }
+
   Future<void> refresh() async {
     try {
-      _setup ??= _midi.onMidiSetupChanged?.listen((_) => _onSetupChanged(), onError: (Object e) => error = '$e');
-      _rx ??= _midi.onMidiPacketReceived?.listen((p) => _parser.add(p.data), onError: (Object e) => error = '$e');
+      _attachStreams();
       devices = (await _midi.devices) ?? [];
       if (connected != null && !devices.any((d) => d.id == connected!.id && d.connected)) {
         // Lost while we weren't looking.
@@ -120,16 +133,22 @@ class MidiService extends ChangeNotifier {
   Future<void> scanBluetooth() async {
     try {
       if (!_bleConfigured) {
-        _midi.configureBleTransport(UniversalBleMidiTransport());
+        _midi.configureBleTransport(_bleTransportFactory());
         _bleConfigured = true;
+        _attachStreams(force: true);
       }
       status = MidiStatus.scanning;
       notifyListeners();
       await _midi.startBluetooth();
       await _midi.waitUntilBluetoothIsInitialized();
       await _midi.startScanningForBluetoothDevices();
-      for (var i = 0; i < 8; i++) {
-        await Future<void>.delayed(const Duration(seconds: 1));
+      final polls = _bluetoothScanWindow <= Duration.zero
+          ? 1
+          : (_bluetoothScanWindow.inMilliseconds / Duration.millisecondsPerSecond).ceil();
+      for (var i = 0; i < polls; i++) {
+        if (_bluetoothScanWindow > Duration.zero) {
+          await Future<void>.delayed(const Duration(seconds: 1));
+        }
         await refresh();
       }
       _midi.stopScanningForBluetoothDevices();
